@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# macOS
+.DS_Store
+
+# Saídas geradas pela auditoria
+catalogo_ebooks.csv
+revisao_metadados.csv
+relatorio_auditoria.txt
+historico_correcoes.jsonl

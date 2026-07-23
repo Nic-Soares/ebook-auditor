@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime
 import hashlib
 import logging
+from datetime import datetime
 from pathlib import Path
 
 from ebook_auditor.inference import infer_from_path
@@ -31,14 +31,18 @@ def scan(root: Path, ignored_dirs: set[str] | None = None) -> list[BookRecord]:
             continue
         if any(part.startswith(".") or part in ignored for part in path.relative_to(root).parts):
             continue
-        stat = path.stat()
-        record = BookRecord(
-            path=path, root=root, size_bytes=stat.st_size,
-            created_at=datetime.fromtimestamp(stat.st_ctime).isoformat(sep=" ", timespec="seconds"),
-            modified_at=datetime.fromtimestamp(stat.st_mtime).isoformat(sep=" ", timespec="seconds"),
-            inference=infer_from_path(path, root),
-        )
+        record = BookRecord(path=path, root=root, inference=infer_from_path(path, root))
         try:
+            stat = path.stat()
+            record.size_bytes = stat.st_size
+            # st_birthtime é a criação real no macOS; st_ctime é mudança de inode.
+            created = getattr(stat, "st_birthtime", stat.st_ctime)
+            record.created_at = datetime.fromtimestamp(created).isoformat(
+                sep=" ", timespec="seconds"
+            )
+            record.modified_at = datetime.fromtimestamp(stat.st_mtime).isoformat(
+                sep=" ", timespec="seconds"
+            )
             record.sha256 = _sha256(path)
             record.metadata = extract_metadata(path)
         except Exception as error:  # arquivo individual nunca encerra a auditoria

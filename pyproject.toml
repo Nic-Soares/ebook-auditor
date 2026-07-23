@@ -17,7 +17,7 @@ dev = ["mypy>=1.13", "pytest>=8.3", "ruff>=0.8"]
 ebook-auditor = "ebook_auditor.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ebook_auditor", "src/ebook-auditor"]
+packages = ["src/ebook_auditor"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

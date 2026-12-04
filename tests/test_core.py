@@ -4,8 +4,11 @@ from pathlib import Path
 import pytest
 
 from ebook_auditor.correction import (
+    MANUAL_ENTRY,
     Suggestion,
     append_history,
+    choose_suggestion,
+    manual_entry,
     review,
     search_suggestions,
     update_epub,
@@ -114,6 +117,110 @@ def test_interactive_review_and_history(tmp_path: Path) -> None:
     history = tmp_path / "historico.jsonl"
     append_history(history, record, "Teste", changes, "aplicado")
     assert '"status": "aplicado"' in history.read_text(encoding="utf-8")
+
+
+def test_review_edit_option_asks_for_the_field_by_name(tmp_path: Path) -> None:
+    record = BookRecord(
+        tmp_path / "Livro.epub", tmp_path, metadata=ExtractedMetadata(title="Título antigo")
+    )
+    prompts: list[str] = []
+
+    def ask(prompt: str) -> str:
+        prompts.append(prompt)
+        return "e" if len(prompts) == 1 else "Título digitado"
+
+    changes = review(
+        record,
+        Suggestion("Teste", title="Título sugerido"),
+        ask=ask,
+        say=lambda _: None,
+    )
+    assert changes == {"title": "Título digitado"}
+    assert "Título" in prompts[0] and "[e] digitar eu mesmo" in prompts[0]
+    assert prompts[1] == "    Digite o novo valor de Título: "
+
+
+def test_choose_suggestion_offers_manual_entry(tmp_path: Path) -> None:
+    record = BookRecord(tmp_path / "Livro.epub", tmp_path)
+    lines: list[str] = []
+    chosen = choose_suggestion(
+        record, [Suggestion("Teste", title="Livro")], ask=lambda _: "m", say=lines.append
+    )
+    assert chosen is MANUAL_ENTRY
+    assert "    [m] digitar os metadados eu mesmo" in lines
+
+
+def test_choose_suggestion_searches_again_with_another_term(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = BookRecord(tmp_path / "Livro.epub", tmp_path)
+    queries: list[str] = []
+
+    def fake_search(_record: BookRecord, query: str, _key: str = "") -> list[Suggestion]:
+        queries.append(query)
+        return [Suggestion("Teste", title=query)]
+
+    monkeypatch.setattr("ebook_auditor.correction.search_suggestions", fake_search)
+    answers = iter(["p", "Dune", "1"])
+    chosen = choose_suggestion(record, [], ask=lambda _: next(answers), say=lambda _: None)
+    assert queries == ["Dune"]
+    assert chosen is not None and chosen.title == "Dune"
+
+
+def test_manual_entry_collects_only_changed_fields(tmp_path: Path) -> None:
+    record = BookRecord(
+        tmp_path / "Livro.epub",
+        tmp_path,
+        metadata=ExtractedMetadata(title="Título antigo", authors=["Autor antigo"]),
+    )
+    # título mantido (Enter), autores alterados, editora informada, demais pulados.
+    answers = iter(["", "Autor novo", "Editora Nova", "", "", ""])
+    changes = manual_entry(record, ask=lambda _: next(answers), say=lambda _: None)
+    assert changes == {"authors": "Autor novo", "publisher": "Editora Nova"}
+
+
+def test_manual_entry_ignores_value_equal_to_current(tmp_path: Path) -> None:
+    record = BookRecord(
+        tmp_path / "Livro.epub", tmp_path, metadata=ExtractedMetadata(title="Mesmo título")
+    )
+    answers = iter(["Mesmo título", "", "", "", "", ""])
+    changes = manual_entry(record, ask=lambda _: next(answers), say=lambda _: None)
+    assert changes == {}
+
+
+def test_manual_entry_accepts_multiline_description(tmp_path: Path) -> None:
+    record = BookRecord(
+        tmp_path / "Livro.epub", tmp_path, metadata=ExtractedMetadata(title="Livro")
+    )
+    answers = iter(["", "", "", "", "", "Primeira linha", "", "Segunda parte", "."])
+    changes = manual_entry(record, ask=lambda _: next(answers), say=lambda _: None)
+    assert changes == {"description": "Primeira linha\n\nSegunda parte"}
+
+
+def test_search_normalizes_isbn_and_falls_back_to_title(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record = BookRecord(
+        tmp_path / "Livro.epub",
+        tmp_path,
+        metadata=ExtractedMetadata(title="Superforecasting", isbn="urn:isbn:978-0-8041-3670-9"),
+    )
+    urls: list[str] = []
+
+    def fake_request(url: str) -> dict[str, object]:
+        urls.append(url)
+        if "isbn%3A9780804136709" in url:
+            return {"items": [], "docs": []}
+        if "googleapis" in url:
+            return {"items": [{"volumeInfo": {"title": "Superforecasting", "authors": ["Ana"]}}]}
+        return {"docs": []}
+
+    monkeypatch.setattr("ebook_auditor.correction._request_json", fake_request)
+    suggestions = search_suggestions(record)
+    assert suggestions and suggestions[0].title == "Superforecasting"
+    # Primeiro tenta o ISBN limpo com a sintaxe isbn:; sem resultado, recua para o título.
+    assert "isbn%3A9780804136709" in urls[0]
+    assert any("q=Superforecasting" in url for url in urls)
 
 
 def test_review_ignores_equivalent_authors_and_year(tmp_path: Path) -> None:

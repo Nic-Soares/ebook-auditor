@@ -46,6 +46,12 @@ def _clean_query(value: str) -> str:
     return " ".join(_SITE_TAG.sub(" ", value).split())
 
 
+def _isbn_query(value: str) -> str:
+    """Normaliza "urn:isbn:978-0-..." para a sintaxe isbn: aceita pelas duas APIs."""
+    digits = re.sub(r"[^0-9Xx]", "", value).upper()
+    return f"isbn:{digits}" if digits else ""
+
+
 def _throttle() -> None:
     global _last_request_at
     wait = _MINIMUM_REQUEST_INTERVAL - (time.monotonic() - _last_request_at)
@@ -64,6 +70,10 @@ class Suggestion:
     isbn: str = ""
     description: str = ""
     cover_url: str = ""
+
+
+MANUAL_ENTRY = Suggestion("manual")
+"""Sentinela devolvida por choose_suggestion quando o usuário prefere digitar os campos."""
 
 
 def _request_json(url: str) -> dict[str, Any]:
@@ -110,14 +120,24 @@ def search_suggestions(
     query: str = "",
     google_api_key: str = "",
 ) -> list[Suggestion]:
-    query = (
-        query
-        or record.metadata.isbn
-        or _clean_query(record.metadata.title)
-        or _clean_query(record.inference.filename_title)
-    )
-    if not query:
-        return []
+    """Tenta ISBN primeiro e recua para os títulos quando a consulta não encontra nada."""
+    if query:
+        candidates = [query]
+    else:
+        candidates = []
+        if record.metadata.isbn:
+            candidates.append(_isbn_query(record.metadata.isbn))
+        for title in (record.metadata.title, record.inference.filename_title):
+            cleaned = _clean_query(title)
+            if cleaned and cleaned not in candidates:
+                candidates.append(cleaned)
+    for candidate in candidates:
+        if suggestions := _query_sources(candidate, google_api_key):
+            return suggestions
+    return []
+
+
+def _query_sources(query: str, google_api_key: str = "") -> list[Suggestion]:
     suggestions: list[Suggestion] = []
     if "Google Books" not in _UNAVAILABLE_SOURCES:
         try:
@@ -186,24 +206,36 @@ def choose_suggestion(
     say: Output,
     google_api_key: str = "",
 ) -> Suggestion | None:
-    while not suggestions:
-        say("  Nenhuma fonte pública retornou uma sugestão.")
-        alternative = ask(
-            "  Informe título, autor ou ISBN alternativo para pesquisar (Enter para pular): "
-        ).strip()
-        if not alternative:
-            return None
-        suggestions = search_suggestions(record, alternative, google_api_key)
-    say("  Resultados encontrados:")
-    for index, item in enumerate(suggestions, 1):
-        authors = ", ".join(item.authors) or "autor não informado"
-        say(f"    [{index}] {item.source}: {item.title} — {authors}")
+    """Devolve a sugestão escolhida, MANUAL_ENTRY para digitação própria ou None para pular."""
     while True:
-        answer = ask("  Escolha uma fonte [número] ou Enter para pular: ").strip()
+        if suggestions:
+            say("  Resultados encontrados:")
+            for index, item in enumerate(suggestions, 1):
+                authors = ", ".join(item.authors) or "autor não informado"
+                say(f"    [{index}] {item.source}: {item.title} — {authors}")
+            say("    [m] digitar os metadados eu mesmo")
+            say("    [p] pesquisar com outro termo")
+            say("    [Enter] pular este livro")
+            answer = ask("  Escolha [número/m/p]: ").strip().lower()
+            if answer.isdigit() and 1 <= int(answer) <= len(suggestions):
+                return suggestions[int(answer) - 1]
+        else:
+            say("  Nenhuma fonte pública retornou uma sugestão.")
+            say("    [m] digitar os metadados eu mesmo")
+            say("    [p] pesquisar com outro termo")
+            say("    [Enter] pular este livro")
+            answer = ask("  Escolha [m/p]: ").strip().lower()
         if not answer:
             return None
-        if answer.isdigit() and 1 <= int(answer) <= len(suggestions):
-            return suggestions[int(answer) - 1]
+        if answer == "m":
+            return MANUAL_ENTRY
+        if answer == "p":
+            alternative = ask("  Termo de busca (título, autor ou ISBN): ").strip()
+            if alternative:
+                suggestions = search_suggestions(record, alternative, google_api_key)
+                if not suggestions:
+                    say(f"  Nada encontrado para '{alternative}'.")
+            continue
         say("  Escolha inválida.")
 
 
@@ -252,19 +284,68 @@ def review(
         proposed, current = _value(suggestion, name), _value(record.metadata, name)
         if not proposed or _equivalent(name, current, proposed):
             continue
-        say(f"\n  {label}\n    Atual: {current or 'não informado'}\n    Sugestão: {proposed}")
-        answer = ask("    Aplicar? [s/n/e] ").strip().lower()
+        say(f"\n  Campo: {label}")
+        say(f"    Atual: {current or 'não informado'}")
+        say(f"    Sugestão ({suggestion.source}): {proposed}")
+        answer = (
+            ask(f"    {label} — [s] usar a sugestão  [n] manter o atual  [e] digitar eu mesmo: ")
+            .strip()
+            .lower()
+        )
         if answer == "s":
             changes[name] = proposed
         elif answer == "e":
-            manual = ask("    Novo valor: ").strip()
+            manual = (
+                _ask_description(current, ask, say, label)
+                if name == "description"
+                else ask(f"    Digite o novo valor de {label}: ").strip()
+            )
             if manual:
                 changes[name] = manual
     if suggestion.cover_url:
-        say(f"\n  Capa sugerida ({suggestion.source}): {suggestion.cover_url}")
-        if ask("    Baixar e usar esta capa? [s/n] ").strip().lower() == "s":
+        say("\n  Campo: Capa")
+        say(f"    Sugestão ({suggestion.source}): {suggestion.cover_url}")
+        if ask("    Capa — [s] baixar e usar  [n] manter a atual: ").strip().lower() == "s":
             changes["cover_url"] = suggestion.cover_url
     return changes
+
+
+def manual_entry(record: BookRecord, ask: Input = input, say: Output = print) -> dict[str, str]:
+    changes: dict[str, str] = {}
+    fields = (
+        ("title", "Título", ""),
+        ("authors", "Autores", "separe vários autores por vírgula"),
+        ("publisher", "Editora", ""),
+        ("publication_date", "Data de publicação", "ex.: 2019 ou 2019-12-11"),
+        ("isbn", "ISBN", "ex.: 9780804136709"),
+    )
+    total = len(fields) + 1  # os campos acima mais a descrição
+    say("\n  Entrada manual — Enter mantém o valor atual.")
+    for position, (name, label, hint) in enumerate(fields, 1):
+        current = _value(record.metadata, name)
+        say(f"\n  Campo {position}/{total}: {label}{f' ({hint})' if hint else ''}")
+        say(f"    Atual: {current or 'não informado'}")
+        value = ask(f"    Digite o novo valor de {label}: ").strip()
+        if value and value != current:
+            changes[name] = value
+    say(f"\n  Campo {total}/{total}: Descrição")
+    description = _ask_description(record.metadata.description, ask, say)
+    if description and description != record.metadata.description:
+        changes["description"] = description
+    return changes
+
+
+def _ask_description(current: str, ask: Input, say: Output, label: str = "Descrição") -> str:
+    """Aceita colar texto com várias linhas; um "." sozinho encerra, Enter direto mantém."""
+    say(f"    Atual: {current or 'não informado'}")
+    say(f"    Digite a nova {label} (Enter mantém; encerre com '.' sozinho na linha):")
+    lines: list[str] = []
+    while True:
+        line = ask("      ").rstrip()
+        if line == "." or (not line and not lines):
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def _download(url: str) -> bytes:
@@ -407,17 +488,22 @@ def correct(
         )
         if suggestion is None:
             continue
-        changes = review(record, suggestion, ask, say)
+        if suggestion is MANUAL_ENTRY:
+            source = "manual"
+            changes = manual_entry(record, ask, say)
+        else:
+            source = suggestion.source
+            changes = review(record, suggestion, ask, say)
         if not changes:
             say("  Nenhuma alteração escolhida.")
             continue
         if ask("\n  Confirmar e salvar no EPUB? [s/n] ").strip().lower() != "s":
-            append_history(history, record, suggestion.source, changes, "cancelado pelo usuário")
+            append_history(history, record, source, changes, "cancelado pelo usuário")
             continue
         try:
             update_epub(record.path, changes)
-            append_history(history, record, suggestion.source, changes, "aplicado")
+            append_history(history, record, source, changes, "aplicado")
             say("  Alterações salvas.")
         except (OSError, ValueError, zipfile.BadZipFile) as error:
-            append_history(history, record, suggestion.source, changes, f"erro: {error}")
+            append_history(history, record, source, changes, f"erro: {error}")
             say(f"  Não foi possível salvar: {error}")

@@ -23,12 +23,20 @@ Para executar testes e verificações de desenvolvimento, instale a opção `dev
     .venv/bin/python -m ebook_auditor scan "/caminho/para/e-Books" --output catalogo.csv
     .venv/bin/python -m ebook_auditor scan "/caminho/para/e-Books" --ignore-dir "_temporarios" --verbose
     .venv/bin/python -m ebook_auditor corrigir "/caminho/para/e-Books"
+    .venv/bin/python -m ebook_auditor organizar "/caminho/para/e-Books" --dry-run
+    .venv/bin/python -m ebook_auditor organizar "/caminho/para/e-Books"
+
+## Organização de arquivos soltos
+
+`organizar` move apenas os livros (.epub, .pdf, .azw3) soltos na raiz da biblioteca para pastas no padrão "Sobrenome, Nome". O autor é extraído do nome do arquivo quando aparece entre parênteses ou colchetes, ex.: "As meninas (Lygia Fagundes Telles).epub" vai para "Telles, Lygia Fagundes". Marcações de sites de download, como "(z-library.sk)", são ignoradas; com vários autores, o primeiro define a pasta; nomes já no formato "Sobrenome, Nome" são mantidos.
+
+Subpastas existentes (inclusive _torrents), arquivos ocultos, .csv e .txt nunca são tocados. Se já houver um arquivo com o mesmo nome na pasta destino, nada é sobrescrito e o caso é listado como "NÃO MOVIDO". Livros sem autor identificável vão para "_Autor Desconhecido". Use `--dry-run` para ver o plano completo antes de mover qualquer coisa. Os comandos `scan` e `corrigir` continuam sem mover arquivos.
 
 ## Correção assistida
 
-`corrigir` consulta Google Books e Open Library para cada obra, apresenta os resultados e compara cada metadado com o valor atual. Nada é alterado sem confirmação no terminal: é possível aceitar, recusar ou editar manualmente cada sugestão e confirmar novamente antes de gravar.
+`corrigir` consulta Google Books e Open Library para cada obra, apresenta os resultados e compara cada metadado com o valor atual. Além dos resultados numerados, o menu sempre oferece `[m]` para digitar os metadados você mesmo, `[p]` para pesquisar com outro termo e Enter para pular o livro. Nada é alterado sem confirmação no terminal: cada campo é anunciado pelo nome antes da pergunta e pode ser aceito (`s`), recusado (`n`) ou digitado manualmente (`e`), com uma confirmação final antes de gravar.
 
-Quando nenhuma fonte encontra a obra, o programa pede um título, autor ou ISBN alternativo para tentar novamente. O Google Books funciona sem chave, mas pode limitar consultas anônimas. Para uma cota própria, informe uma chave gratuita do Google Books com `--google-api-key` ou pela variável de ambiente `EBOOK_AUDITOR_GOOGLE_API_KEY`; a chave nunca é salva no histórico.
+Quando nenhuma fonte encontra a obra, o mesmo menu aparece sem resultados: `p` pesquisa com outro título, autor ou ISBN e `m` abre a entrada manual. Na entrada manual cada campo é perguntado individualmente, identificado por nome e posição (ex.: "Campo 2/6: Autores"), mostrando o valor atual; Enter mantém o que já está gravado. A descrição aceita texto colado com várias linhas; encerre com um "." sozinho na linha. A busca automática tenta primeiro o ISBN dos metadados (normalizado, na sintaxe isbn: das APIs) e, se a edição não for encontrada, repete a consulta pelo título. O Google Books funciona sem chave, mas pode limitar consultas anônimas. Para uma cota própria, informe uma chave gratuita do Google Books com `--google-api-key` ou pela variável de ambiente `EBOOK_AUDITOR_GOOGLE_API_KEY`; a chave nunca é salva no histórico.
 
 Atualmente a gravação é suportada apenas para EPUB. Capas aprovadas são baixadas e embutidas no EPUB; o terminal mostra a URL e a origem antes da confirmação. Para PDF, MOBI e AZW3, escolhas são registradas no histórico mas não são gravadas no arquivo. Use `--history caminho.jsonl` para definir o arquivo de histórico (o padrão é `historico_correcoes.jsonl`). Cada linha registra data, arquivo, fonte, valores escolhidos e resultado, inclusive cancelamentos e erros.
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from ebook_auditor.correction import correct
 from ebook_auditor.csv_exporter import export_csv, export_review_csv
 from ebook_auditor.duplicates import mark_duplicates
+from ebook_auditor.organizer import organize
 from ebook_auditor.report import write_report
 from ebook_auditor.scanner import scan
 
@@ -44,6 +45,14 @@ def parser() -> argparse.ArgumentParser:
         help="chave opcional do Google Books (ou use EBOOK_AUDITOR_GOOGLE_API_KEY)",
     )
     correction.add_argument("--verbose", action="store_true")
+    organizer = sub.add_parser(
+        "organizar", help="move livros soltos na raiz para pastas 'Sobrenome, Nome'"
+    )
+    organizer.add_argument("root", type=Path)
+    organizer.add_argument(
+        "--dry-run", action="store_true", help="apenas mostra o que seria movido, sem mover"
+    )
+    organizer.add_argument("--verbose", action="store_true")
     return app
 
 
@@ -55,6 +64,20 @@ def main() -> None:
     root = args.root.expanduser().resolve()
     if not root.is_dir():
         raise SystemExit(f"Erro: a pasta não existe ou não é acessível: {root}")
+    if args.command == "organizar":
+        moves = organize(root, dry_run=args.dry_run)
+        if not moves:
+            print(f"Nenhum livro solto na raiz: {root}")
+            return
+        for move in moves:
+            prefix = "MOVIDO" if move.executed else f"NÃO MOVIDO ({move.reason})"
+            print(f"{prefix}: {move.source.name} -> {move.destination.relative_to(root)}")
+        moved = sum(1 for move in moves if move.executed)
+        if args.dry_run:
+            print(f"Simulação: {len(moves)} arquivo(s) seriam organizados. Nada foi movido.")
+        else:
+            print(f"Organização concluída: {moved} de {len(moves)} arquivo(s) movido(s).")
+        return
     records = scan(root, set(args.ignore_dir))
     if not records:
         raise SystemExit(
